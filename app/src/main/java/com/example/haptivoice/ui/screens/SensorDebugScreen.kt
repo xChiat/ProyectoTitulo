@@ -46,6 +46,9 @@ import com.example.haptivoice.utils.ImuNormalizer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import android.util.Log
+import com.example.haptivoice.utils.MotionWindow
+import com.example.haptivoice.utils.MotionWindowSegmenter
 
 // Duración de la medición de reposo: unas 60 tramas por mano.
 private const val CALIBRATION_MILLIS = 3000L
@@ -89,6 +92,56 @@ fun SensorDebugScreen(
 
     var isCalibrating by remember { mutableStateOf(false) }
     var calibrationMessage by remember { mutableStateOf<String?>(null) }
+
+
+// =====================================================
+// ANÁLISIS EXPERIMENTAL DE MOVIMIENTOS
+// =====================================================
+
+    var motionByHand by remember {
+        mutableStateOf<Map<Hand, MotionWindow>>(
+            emptyMap()
+        )
+    }
+
+    LaunchedEffect(bluetoothManager, calibrations) {
+
+        // Reiniciar al cambiar la calibración.
+        motionByHand = emptyMap()
+
+        // Un detector por cada guante.
+        val detectors = Hand.entries.associateWith { hand ->
+            MotionWindowSegmenter(hand)
+        }
+
+        bluetoothManager.sensorFrames.collect { frame ->
+
+            val normalized = ImuNormalizer.normalize(
+                frame,
+                calibrationStore.get(frame.hand)
+            )
+
+            val movement = detectors
+                .getValue(frame.hand)
+                .process(normalized)
+
+            if (movement != null) {
+
+                motionByHand = motionByHand +
+                        (movement.hand to movement)
+
+                Log.d(
+                    "HaptiVoiceMotion",
+                    "Mano=${movement.hand.label} " +
+                            "duracion=${movement.durationMillis}ms " +
+                            "rango=${movement.angularRangeDeg}deg " +
+                            "eje=${movement.dominantAxis} " +
+                            "cambios=${movement.directionChanges} " +
+                            "aceleracion=${movement.peakAccelChangeG}g"
+                )
+            }
+        }
+    }
 
     BackHandler(onBack = onNavigateBack)
 
@@ -299,6 +352,69 @@ fun SensorDebugScreen(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium
             )
+        }
+
+
+// =====================================================
+// TARJETA: MOVIMIENTO DETECTADO
+// =====================================================
+
+        OutlinedCard(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+
+            Column(
+                modifier = Modifier.padding(16.dp)
+            ) {
+
+                Text(
+                    text = "Análisis de movimiento",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Spacer(
+                    modifier = Modifier.height(8.dp)
+                )
+
+                Hand.entries.forEach { hand ->
+
+                    val result = motionByHand[hand]
+
+                    if (result == null) {
+
+                        Text(
+                            text = "${hand.label}: " +
+                                    "esperando movimiento calibrado..."
+                        )
+
+                    } else {
+
+                        val axis = listOf(
+                            "X", "Y", "Z"
+                        )[result.dominantAxis]
+
+                        Text(
+                            text =
+                                "${hand.label}\n" +
+                                        "Duración: ${result.durationMillis} ms\n" +
+                                        "Rango angular: " +
+                                        "${"%.1f".format(result.angularRangeDeg)}°\n" +
+                                        "Eje principal: $axis\n" +
+                                        "Cambios de dirección: " +
+                                        "${result.directionChanges}\n" +
+                                        "Cambio máximo de aceleración: " +
+                                        "${"%.2f".format(result.peakAccelChangeG)} g\n" +
+                                        "Muestras: ${result.points.size}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    Spacer(
+                        modifier = Modifier.height(12.dp)
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

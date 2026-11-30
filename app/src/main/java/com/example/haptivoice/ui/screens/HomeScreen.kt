@@ -198,7 +198,7 @@ fun HomeScreen(
         return
     }
     if (showGestureRecordScreen) {
-        GestureRecordScreen(
+        DynamicGestureRecordScreen(
             bluetoothManager = bluetoothManager,
             isPremium = isPremium,
             onNavigateBack = {

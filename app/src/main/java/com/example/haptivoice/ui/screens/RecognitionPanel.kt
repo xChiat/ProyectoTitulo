@@ -33,11 +33,12 @@ import com.example.haptivoice.data.VocabularyRepository
 import com.example.haptivoice.data.metrics.LatencyLogStore
 import com.example.haptivoice.utils.BluetoothManager
 import com.example.haptivoice.utils.CalibrationStore
-import com.example.haptivoice.utils.Classification
 import com.example.haptivoice.utils.ImuNormalizer
 import com.example.haptivoice.utils.LatencyRecord
-import com.example.haptivoice.utils.PoseClassifier
-import com.example.haptivoice.utils.RecognitionEngine
+import com.example.haptivoice.utils.DynamicClassification
+import com.example.haptivoice.utils.DynamicGestureClassifier
+import com.example.haptivoice.utils.DynamicRecognitionEngine
+import com.example.haptivoice.utils.MotionSignature
 import com.example.haptivoice.utils.SubscriptionManager
 import com.example.haptivoice.utils.TextToSpeechManager
 import com.example.haptivoice.utils.TranslationManager
@@ -125,8 +126,28 @@ fun RecognitionPanel(
      * dos manos si están las dos). Con un solo guante se traducen
      * las señas grabadas con esa mano.
      */
-    val hands = remember(templates, connectedHands) {
-        PoseClassifier.handsFor(templates, connectedHands)
+
+    // =====================================================
+    // SOLO SEÑAS DINÁMICAS
+    // =====================================================
+
+    val dynamicTemplates = remember(templates) {
+
+        templates.filter { template ->
+
+            template.kind == MotionSignature.KIND &&
+                    template.featureSet == MotionSignature.FEATURE_SET &&
+                    !template.isRest &&
+                    template.hands.size == 1
+        }
+    }
+
+    val hands = remember(dynamicTemplates, connectedHands) {
+
+        DynamicGestureClassifier.handFor(
+            templates = dynamicTemplates,
+            connected = connectedHands
+        )?.let { listOf(it) }
     }
 
     val missingHands =
@@ -250,59 +271,84 @@ fun RecognitionPanel(
     }
 
     // =========================================================
-    // RECONOCIMIENTO EN VIVO
+    // RECONOCIMIENTO DINÁMICO EN VIVO
     // =========================================================
 
-    LaunchedEffect(templates, hands, isActive) {
+    LaunchedEffect(dynamicTemplates, hands, isActive) {
 
         if (!isActive || hands == null) {
             return@LaunchedEffect
         }
 
-        val engine = RecognitionEngine(templates, hands)
+        // Para esta versión experimental,
+        // reconocemos movimientos de una sola mano.
+        val engine = DynamicRecognitionEngine(
+            templates = dynamicTemplates,
+            hand = hands.first()
+        )
 
         bluetoothManager.sensorFrames.collect { frame ->
 
-            val normalized =
-                ImuNormalizer.normalize(
-                    frame,
-                    calibrationStore.get(frame.hand)
-                )
+            val normalized = ImuNormalizer.normalize(
+                frame,
+                calibrationStore.get(frame.hand)
+            )
 
-            val event = engine.process(normalized) ?: return@collect
-            val capturedAt = event.sample.capturedAtMillis
+            val event =
+                engine.process(normalized)
+                    ?: return@collect
+
+            val capturedAt = event.capturedAtMillis
 
             when (val result = event.classification) {
 
-                is Classification.Recognized -> {
+                // =========================================
+                // SEÑA DINÁMICA RECONOCIDA
+                // =========================================
+
+                is DynamicClassification.Recognized -> {
 
                     val glosa = result.template.glosa
                     val myEvent = ++eventCounter
 
                     lastDetail =
-                        "A ${"%.0f".format(result.distanceDeg)}° de la plantilla."
+                        "Coincidencia dinámica. " +
+                                "Distancia DTW: " +
+                                "${"%.3f".format(result.distance)}."
 
+                    // Reproducción y texto en español.
                     if (language != OutputLanguage.ENGLISH) {
 
                         present(
-                            glosa, glosa, OutputLanguage.SPANISH,
+                            text = glosa,
+                            spanishGlosa = glosa,
+                            outputLanguage = OutputLanguage.SPANISH,
                             recognized = true,
                             capturedAtMillis = capturedAt,
-                            distanceDeg = result.distanceDeg
+
+                            // Esta métrica antigua está en
+                            // grados; DTW no mide grados.
+                            distanceDeg = null
                         )
 
                         return@collect
                     }
+
+                    // =====================================
+                    // TRADUCCIÓN AL INGLÉS
+                    // =====================================
 
                     val cached = translationCache[glosa]
 
                     if (cached != null) {
 
                         present(
-                            cached, glosa, OutputLanguage.ENGLISH,
+                            text = cached,
+                            spanishGlosa = glosa,
+                            outputLanguage = OutputLanguage.ENGLISH,
                             recognized = true,
                             capturedAtMillis = capturedAt,
-                            distanceDeg = result.distanceDeg
+                            distanceDeg = null
                         )
 
                         return@collect
@@ -310,74 +356,102 @@ fun RecognitionPanel(
 
                     translationManager.translateSpanishToEnglish(
                         text = glosa,
+
                         onResult = { translated ->
 
                             translationCache[glosa] = translated
 
                             if (myEvent == eventCounter) {
+
                                 present(
-                                    translated, glosa, OutputLanguage.ENGLISH,
+                                    text = translated,
+                                    spanishGlosa = glosa,
+                                    outputLanguage =
+                                        OutputLanguage.ENGLISH,
                                     recognized = true,
                                     capturedAtMillis = capturedAt,
-                                    distanceDeg = result.distanceDeg
+                                    distanceDeg = null
                                 )
                             }
                         },
+
                         onError = {
 
-                            // Sin modelo: se muestra en español.
                             translationNote =
-                                "No se pudo traducir. Se muestra en español."
+                                "No se pudo traducir. " +
+                                        "Se muestra en español."
 
                             if (myEvent == eventCounter) {
+
                                 present(
-                                    glosa, glosa, OutputLanguage.SPANISH,
+                                    text = glosa,
+                                    spanishGlosa = glosa,
+                                    outputLanguage =
+                                        OutputLanguage.SPANISH,
                                     recognized = true,
                                     capturedAtMillis = capturedAt,
-                                    distanceDeg = result.distanceDeg
+                                    distanceDeg = null
                                 )
                             }
                         }
                     )
                 }
 
-                is Classification.Unrecognized -> {
+                // =========================================
+                // MOVIMIENTO NO RECONOCIDO
+                // =========================================
+
+                is DynamicClassification.Unrecognized -> {
 
                     eventCounter++
 
                     lastDetail =
                         if (result.ambiguousWith.isNotEmpty()) {
-                            "Se parece a: ${result.ambiguousWith.joinToString(" y ")}."
+
+                            "Movimiento parecido a: " +
+                                    result.ambiguousWith.joinToString(
+                                        " y "
+                                    ) + "."
+
                         } else {
-                            result.bestDistanceDeg?.let {
-                                "La seña más cercana está a ${"%.0f".format(it)}°."
-                            }
+
+                            result.bestDistance?.let {
+
+                                "Distancia temporal: " +
+                                        "${"%.3f".format(it)}."
+
+                            } ?: "No se encontró coincidencia."
                         }
 
                     present(
-                        text = if (language == OutputLanguage.ENGLISH) {
-                            UNRECOGNIZED_EN
-                        } else {
-                            UNRECOGNIZED_ES
-                        },
+                        text =
+                            if (language == OutputLanguage.ENGLISH) {
+                                UNRECOGNIZED_EN
+                            } else {
+                                UNRECOGNIZED_ES
+                            },
                         spanishGlosa = "",
                         outputLanguage = language,
                         recognized = false,
                         capturedAtMillis = capturedAt,
-                        distanceDeg = result.bestDistanceDeg
+                        distanceDeg = null
                     )
                 }
 
-                is Classification.Rest -> {
-                    lastDetail = "Reposo."
-                }
+                // =========================================
+                // SIN PLANTILLAS DINÁMICAS
+                // =========================================
 
-                Classification.NoTemplates -> {
-                    lastDetail = "No hay señas para las manos conectadas."
+                DynamicClassification.NoTemplates -> {
+
+                    lastDetail =
+                        "No hay movimientos grabados " +
+                                "para la mano conectada."
                 }
             }
         }
     }
+
 
     // =========================================================
     // INTERFAZ
@@ -411,7 +485,7 @@ fun RecognitionPanel(
                     else ->
                         "Traduciendo con mano " +
                                 hands.joinToString(" y ") { it.label.lowercase() } +
-                                " · ${templates.count { !it.isRest && it.hands == hands }} señas."
+                                " · ${dynamicTemplates.count { it.hands == hands }} señas."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,

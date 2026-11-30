@@ -125,7 +125,7 @@ fun DiccionarioScreen(
 
     if (showRecordScreen) {
 
-        GestureRecordScreen(
+        DynamicGestureRecordScreen(
             bluetoothManager = bluetoothManager,
             isPremium = isPremium,
             onNavigateBack = { showRecordScreen = false },

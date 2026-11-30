@@ -87,21 +87,37 @@ fun AdminDictionaryScreen(
     BackHandler(onBack = onNavigateBack)
 
     // =========================================================
-    // GRABAR UN LEMA
+    // GRABAR O REGRABAR LEMA DINÁMICO
     // =========================================================
 
     val glosaToRecord = recordGlosa
 
     if (glosaToRecord != null) {
 
-        GestureRecordScreen(
+        DynamicGestureRecordScreen(
             bluetoothManager = bluetoothManager,
+
+            // En modo administrador, los límites de
+            // gestos personales no se aplican.
             isPremium = true,
-            onNavigateBack = { recordGlosa = null },
+
+            onNavigateBack = {
+                recordGlosa = null
+            },
+
             modifier = modifier,
+
+            // Si regrabamos, conservar el nombre.
             initialGlosa = glosaToRecord,
+
+            // Guardar en el BORRADOR del diccionario base,
+            // nunca en los gestos personales.
             adminSave = { glosa, template ->
-                repository.saveLemma(glosa, template)
+
+                repository.saveLemma(
+                    glosa = glosa,
+                    template = template
+                )
             }
         )
 
