@@ -23,6 +23,11 @@ object MotionSignature {
     const val CHANNEL_COUNT = 6
     const val VECTOR_SIZE = POINT_COUNT * CHANNEL_COUNT
 
+    // Dos manos, orden izquierda y derecha.
+    const val DUAL_FEATURE_SET = "imu_motion_24_dual_v1"
+
+    const val DUAL_VECTOR_SIZE = VECTOR_SIZE * 2
+
     fun encode(window: MotionWindow): List<Float> {
 
         val points = window.points

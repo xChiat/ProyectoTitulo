@@ -1,3 +1,4 @@
+
 package com.example.haptivoice.ui.screens
 
 import android.os.SystemClock
@@ -29,60 +30,41 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+
 import com.example.haptivoice.data.VocabularyRepository
 import com.example.haptivoice.data.metrics.LatencyLogStore
+import com.example.haptivoice.model.Hand
 import com.example.haptivoice.utils.BluetoothManager
 import com.example.haptivoice.utils.CalibrationStore
+import com.example.haptivoice.utils.DynamicClassification
 import com.example.haptivoice.utils.ImuNormalizer
 import com.example.haptivoice.utils.LatencyRecord
-import com.example.haptivoice.utils.DynamicClassification
-import com.example.haptivoice.utils.DynamicGestureClassifier
-import com.example.haptivoice.utils.DynamicRecognitionEngine
 import com.example.haptivoice.utils.MotionSignature
+import com.example.haptivoice.utils.MultiHandDynamicRecognitionEngine
 import com.example.haptivoice.utils.SubscriptionManager
 import com.example.haptivoice.utils.TextToSpeechManager
 import com.example.haptivoice.utils.TranslationManager
+
 import kotlinx.coroutines.launch
 
 private const val UNRECOGNIZED_ES = "Seña no reconocida"
 private const val UNRECOGNIZED_EN = "Sign not recognized"
 
-// Idioma del texto y la voz.
-private enum class OutputLanguage(val code: String) {
+// =====================================================
+// IDIOMA DE SALIDA
+// =====================================================
+
+private enum class OutputLanguage(
+    val code: String
+) {
     SPANISH("es"),
     ENGLISH("en")
 }
 
-// =============================================================
-// PANEL DE TRADUCCIÓN (ETAPAS 4, 5 Y 9, SOLO MPU)
-// =============================================================
+// =====================================================
+// PANEL DE RECONOCIMIENTO DINÁMICO MULTIMANO
+// =====================================================
 
-/*
- * Traduce las señas estáticas grabadas a texto y voz:
- *
- * - Usa el vocabulario de Room ya resuelto según el plan:
- *   lemas base activos, reasignaciones premium y los gestos
- *   propios permitidos (etapa 5).
- * - Solo funciona si están conectadas las manos con las que
- *   se grabaron las señas; si falta una, se detiene (HU08).
- * - Seña reconocida: se muestra y se lee con TTS (HU09, HU10).
- *   La voz es la del perfil (MainActivity llama a
- *   setVoiceFromProfile) y, con Premium, la voz de Google Cloud
- *   (setPremiumAccess); si falla, usa la voz del teléfono.
- * - Seña no reconocida: se muestra el aviso, sin voz (RF-15).
- * - Postura de reposo: no cambia nada en pantalla.
- * - Ocultar el texto no detiene la traducción; silenciar la
- *   voz no detiene el texto.
- *
- * Etapa 9:
- * - Inglés solo con Premium: se traduce la palabra ya
- *   reconocida con ML Kit en el teléfono (sin Internet una vez
- *   descargado el modelo por Wi-Fi). Cada palabra se traduce
- *   una vez y queda en memoria, para no sumar latencia.
- * - Cada seña queda en el registro de latencia (KPI del
- *   capítulo 11). No se muestra en pantalla; el archivo queda
- *   en el teléfono (LatencyLogStore) para revisarlo después.
- */
 @Composable
 fun RecognitionPanel(
     bluetoothManager: BluetoothManager,
@@ -103,125 +85,255 @@ fun RecognitionPanel(
     }
 
     val vocabularyFlow = remember(repository) {
-        repository.observe(subscriptionManager.isPremium)
+        repository.observe(
+            subscriptionManager.isPremium
+        )
     }
 
-    val vocabulary by vocabularyFlow.collectAsState(initial = null)
-    val isPremium by subscriptionManager.isPremium.collectAsState()
+    val vocabulary by vocabularyFlow.collectAsState(
+        initial = null
+    )
 
-    // Plantillas que puede reconocer el clasificador, con la glosa
-    // final (una reasignación usa la palabra del lema base).
+    val isPremium by
+    subscriptionManager.isPremium.collectAsState()
+
+    // =====================================================
+    // OBTENER PLANTILLAS DEL DICCIONARIO
+    // =====================================================
+
+    // Incluye:
+    // - Lemas del diccionario base publicados.
+    // - Reasignaciones permitidas por el plan.
+    // - Gestos personales disponibles.
+    //
+    // La glosa resultante es la que debe pronunciarse.
+
     val templates = remember(vocabulary) {
-        vocabulary?.resolved?.recognizable.orEmpty().map { entry ->
-            entry.template.copy(id = entry.id, glosa = entry.glosa)
-        }
+
+        vocabulary?.resolved?.recognizable
+            .orEmpty()
+            .map { entry ->
+
+                entry.template.copy(
+                    id = entry.id,
+                    glosa = entry.glosa
+                )
+            }
     }
-    val handsByAddress by bluetoothManager.handsByAddress.collectAsState()
-
-    val connectedHands = handsByAddress.values.toSet()
-
-    /*
-     * Manos con las que se traduce: entre las combinaciones con que
-     * se grabaron las señas, la que está conectada ahora (prefiere
-     * dos manos si están las dos). Con un solo guante se traducen
-     * las señas grabadas con esa mano.
-     */
 
     // =====================================================
-    // SOLO SEÑAS DINÁMICAS
+    // GUANTES CONECTADOS
     // =====================================================
+
+    val handsByAddress by
+    bluetoothManager.handsByAddress.collectAsState()
+
+    val connectedHands =
+        handsByAddress.values.toSet()
+
+    // =====================================================
+    // PLANTILLAS DINÁMICAS COMPATIBLES
+    // =====================================================
+
+    // Una mano:
+    // imu_motion_24_v1 = 144 valores.
+    //
+    // Ambas manos:
+    // imu_motion_24_dual_v1 = 288 valores.
+    //
+    // Las plantillas estáticas antiguas no se borran,
+    // pero no participan en este reconocedor.
 
     val dynamicTemplates = remember(templates) {
 
         templates.filter { template ->
 
+            val singleHand =
+                template.hands == listOf(Hand.LEFT) ||
+                        template.hands == listOf(Hand.RIGHT)
+
+            val dualHand =
+                template.hands ==
+                        listOf(Hand.LEFT, Hand.RIGHT)
+
+            val compatibleFormat = when {
+
+                singleHand ->
+                    template.featureSet ==
+                            MotionSignature.FEATURE_SET
+
+                dualHand ->
+                    template.featureSet ==
+                            MotionSignature.DUAL_FEATURE_SET
+
+                else -> false
+            }
+
+            val expectedSize =
+                if (dualHand) {
+                    MotionSignature.DUAL_VECTOR_SIZE
+                } else {
+                    MotionSignature.VECTOR_SIZE
+                }
+
             template.kind == MotionSignature.KIND &&
-                    template.featureSet == MotionSignature.FEATURE_SET &&
                     !template.isRest &&
-                    template.hands.size == 1
+                    compatibleFormat &&
+                    template.repetitions.isNotEmpty() &&
+                    template.repetitions.all { repetition ->
+
+                        repetition.size == expectedSize &&
+                                repetition.all { it.isFinite() }
+                    }
         }
     }
 
-    val hands = remember(dynamicTemplates, connectedHands) {
+    // =====================================================
+    // SEÑAS DISPONIBLES CON LOS GUANTES CONECTADOS
+    // =====================================================
 
-        DynamicGestureClassifier.handFor(
-            templates = dynamicTemplates,
-            connected = connectedHands
-        )?.let { listOf(it) }
+    // Si solo está conectada la izquierda:
+    // se reconocen las señas de izquierda.
+    //
+    // Si solo está conectada la derecha:
+    // se reconocen las señas de derecha.
+    //
+    // Si están conectadas ambas:
+    // se reconocen las señas de izquierda,
+    // derecha y ambas manos.
+
+    val availableTemplates = remember(
+        dynamicTemplates,
+        connectedHands
+    ) {
+
+        dynamicTemplates.filter { template ->
+
+            template.hands.all { hand ->
+                hand in connectedHands
+            }
+        }
     }
 
-    val missingHands =
-        hands.orEmpty().filterNot { it in connectedHands }
+    val isActive = availableTemplates.isNotEmpty()
 
-    val isActive = hands != null && missingHands.isEmpty()
+    // =====================================================
+    // ESTADO DE LA INTERFAZ
+    // =====================================================
 
-    var displayText by remember { mutableStateOf<String?>(null) }
-    var originalText by remember { mutableStateOf<String?>(null) }
-    var isUnrecognized by remember { mutableStateOf(false) }
-    var isTextVisible by remember { mutableStateOf(true) }
-    var isVoiceMuted by remember { mutableStateOf(false) }
-    var lastLatencyMillis by remember { mutableStateOf<Long?>(null) }
-    var lastDetail by remember { mutableStateOf<String?>(null) }
+    var displayText by remember {
+        mutableStateOf<String?>(null)
+    }
 
-    // =========================================================
-    // IDIOMA (ETAPA 9)
-    // =========================================================
+    var originalText by remember {
+        mutableStateOf<String?>(null)
+    }
 
-    var language by remember { mutableStateOf(OutputLanguage.SPANISH) }
-    var translationNote by remember { mutableStateOf<String?>(null) }
+    var isUnrecognized by remember {
+        mutableStateOf(false)
+    }
 
-    val translationManager = remember { TranslationManager() }
-    val translationCache = remember { mutableMapOf<String, String>() }
+    var isTextVisible by remember {
+        mutableStateOf(true)
+    }
 
-    // Evita que una traducción tardía pise una seña más nueva.
-    var eventCounter by remember { mutableIntStateOf(0) }
+    var isVoiceMuted by remember {
+        mutableStateOf(false)
+    }
+
+    var lastLatencyMillis by remember {
+        mutableStateOf<Long?>(null)
+    }
+
+    var lastDetail by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    // =====================================================
+    // IDIOMA Y TRADUCCIÓN
+    // =====================================================
+
+    var language by remember {
+        mutableStateOf(OutputLanguage.SPANISH)
+    }
+
+    var translationNote by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    val translationManager = remember {
+        TranslationManager()
+    }
+
+    val translationCache = remember {
+        mutableMapOf<String, String>()
+    }
+
+    // Evita que una traducción antigua reemplace
+    // una seña más reciente.
+    var eventCounter by remember {
+        mutableIntStateOf(0)
+    }
 
     DisposableEffect(translationManager) {
-        onDispose { translationManager.close() }
+
+        onDispose {
+            translationManager.close()
+        }
     }
 
-    // Sin Premium vuelve a español.
+    // Al perder Premium, regresar a español.
     LaunchedEffect(isPremium) {
+
         if (!isPremium) {
             language = OutputLanguage.SPANISH
             translationNote = null
         }
     }
 
-    // Prepara el modelo de inglés al elegirlo (descarga por Wi-Fi).
+    // Preparar la traducción cuando el usuario
+    // selecciona inglés.
+
     LaunchedEffect(language) {
 
-        if (language != OutputLanguage.ENGLISH) return@LaunchedEffect
+        if (language != OutputLanguage.ENGLISH) {
+            return@LaunchedEffect
+        }
 
-        translationNote = "Preparando traducción al inglés…"
+        translationNote =
+            "Preparando traducción al inglés…"
 
         translationManager.preloadModels(
-            onReady = { translationNote = null },
+
+            onReady = {
+                translationNote = null
+            },
+
             onError = {
                 translationNote =
-                    "El modelo de inglés se descarga con Wi-Fi. " +
-                            "Mientras tanto se muestra en español."
+                    "El modelo de inglés se descarga " +
+                            "con Wi-Fi. Mientras tanto se " +
+                            "muestra en español."
             }
         )
     }
 
-    // =========================================================
-    // MÉTRICAS DE LATENCIA (ETAPA 9)
-    // =========================================================
+    // =====================================================
+    // MÉTRICAS DE LATENCIA
+    // =====================================================
 
-    // Se registran en segundo plano, sin mostrarse en pantalla.
-
-    val latencyLog = remember { LatencyLogStore.get(context) }
+    val latencyLog = remember {
+        LatencyLogStore.get(context)
+    }
 
     LaunchedEffect(latencyLog) {
         latencyLog.load()
     }
 
-    /*
-     * Muestra el resultado, lo lee (si corresponde) y lo registra.
-     * La latencia se mide justo al mostrar el texto, así incluye
-     * la traducción cuando la hay.
-     */
+    // =====================================================
+    // MOSTRAR TEXTO Y REPRODUCIR VOZ
+    // =====================================================
+
     fun present(
         text: String,
         spanishGlosa: String,
@@ -231,60 +343,101 @@ fun RecognitionPanel(
         distanceDeg: Float?
     ) {
 
-        val latency = SystemClock.elapsedRealtime() - capturedAtMillis
+        val latency =
+            (SystemClock.elapsedRealtime() -
+                    capturedAtMillis).coerceAtLeast(0L)
 
         displayText = text
+
         originalText =
-            if (recognized && outputLanguage == OutputLanguage.ENGLISH) spanishGlosa else null
+            if (
+                recognized &&
+                outputLanguage == OutputLanguage.ENGLISH
+            ) {
+                spanishGlosa
+            } else {
+                null
+            }
+
         isUnrecognized = !recognized
         lastLatencyMillis = latency
+
+        // Solo pronunciar cuando se reconoce una seña
+        // y el usuario no ha silenciado la voz.
 
         if (recognized && !isVoiceMuted) {
 
             ttsManager.setLanguage(
-                if (outputLanguage == OutputLanguage.ENGLISH) {
-                    TextToSpeechManager.SupportedLanguage.ENGLISH
+                if (
+                    outputLanguage ==
+                    OutputLanguage.ENGLISH
+                ) {
+                    TextToSpeechManager
+                        .SupportedLanguage.ENGLISH
                 } else {
-                    TextToSpeechManager.SupportedLanguage.SPANISH
+                    TextToSpeechManager
+                        .SupportedLanguage.SPANISH
                 }
             )
 
-            ttsManager.speak(text = text)
+            ttsManager.speak(
+                text = text
+            )
         }
 
+        // Conservar registro de latencia.
         scope.launch {
+
             latencyLog.add(
                 LatencyRecord(
-                    timestampMillis = System.currentTimeMillis(),
-                    result = if (recognized) {
-                        LatencyRecord.RESULT_RECOGNIZED
-                    } else {
-                        LatencyRecord.RESULT_UNRECOGNIZED
-                    },
-                    glosa = if (recognized) spanishGlosa else "",
+                    timestampMillis =
+                        System.currentTimeMillis(),
+
+                    result =
+                        if (recognized) {
+                            LatencyRecord.RESULT_RECOGNIZED
+                        } else {
+                            LatencyRecord.RESULT_UNRECOGNIZED
+                        },
+
+                    glosa =
+                        if (recognized) spanishGlosa
+                        else "",
+
                     latencyMillis = latency,
+
+                    // La distancia DTW no es un ángulo,
+                    // por eso no se guarda en distanceDeg.
                     distanceDeg = distanceDeg,
+
                     language = outputLanguage.code
                 )
             )
         }
     }
 
-    // =========================================================
-    // RECONOCIMIENTO DINÁMICO EN VIVO
-    // =========================================================
+    // =====================================================
+    // RECONOCIMIENTO DINÁMICO MULTIMANO EN VIVO
+    // =====================================================
 
-    LaunchedEffect(dynamicTemplates, hands, isActive) {
+    LaunchedEffect(
+        availableTemplates,
+        connectedHands,
+        isActive
+    ) {
 
-        if (!isActive || hands == null) {
+        if (!isActive) {
             return@LaunchedEffect
         }
 
-        // Para esta versión experimental,
-        // reconocemos movimientos de una sola mano.
-        val engine = DynamicRecognitionEngine(
-            templates = dynamicTemplates,
-            hand = hands.first()
+        // Reconocer:
+        // 1. Izquierda
+        // 2. Derecha
+        // 3. Ambas manos
+
+        val engine = MultiHandDynamicRecognitionEngine(
+            templates = availableTemplates,
+            connectedHands = connectedHands
         )
 
         bluetoothManager.sensorFrames.collect { frame ->
@@ -298,17 +451,22 @@ fun RecognitionPanel(
                 engine.process(normalized)
                     ?: return@collect
 
-            val capturedAt = event.capturedAtMillis
+            val capturedAt =
+                event.capturedAtMillis
 
-            when (val result = event.classification) {
+            when (
+                val result = event.classification
+            ) {
 
-                // =========================================
+                // =====================================
                 // SEÑA DINÁMICA RECONOCIDA
-                // =========================================
+                // =====================================
 
                 is DynamicClassification.Recognized -> {
 
-                    val glosa = result.template.glosa
+                    val glosa =
+                        result.template.glosa
+
                     val myEvent = ++eventCounter
 
                     lastDetail =
@@ -316,36 +474,44 @@ fun RecognitionPanel(
                                 "Distancia DTW: " +
                                 "${"%.3f".format(result.distance)}."
 
-                    // Reproducción y texto en español.
-                    if (language != OutputLanguage.ENGLISH) {
+                    // =================================
+                    // MOSTRAR Y PRONUNCIAR EN ESPAÑOL
+                    // =================================
+
+                    if (
+                        language !=
+                        OutputLanguage.ENGLISH
+                    ) {
 
                         present(
                             text = glosa,
                             spanishGlosa = glosa,
-                            outputLanguage = OutputLanguage.SPANISH,
+                            outputLanguage =
+                                OutputLanguage.SPANISH,
                             recognized = true,
                             capturedAtMillis = capturedAt,
-
-                            // Esta métrica antigua está en
-                            // grados; DTW no mide grados.
                             distanceDeg = null
                         )
 
                         return@collect
                     }
 
-                    // =====================================
-                    // TRADUCCIÓN AL INGLÉS
-                    // =====================================
+                    // =================================
+                    // MOSTRAR Y PRONUNCIAR EN INGLÉS
+                    // =================================
 
-                    val cached = translationCache[glosa]
+                    // Primero buscar en caché.
+
+                    val cached =
+                        translationCache[glosa]
 
                     if (cached != null) {
 
                         present(
                             text = cached,
                             spanishGlosa = glosa,
-                            outputLanguage = OutputLanguage.ENGLISH,
+                            outputLanguage =
+                                OutputLanguage.ENGLISH,
                             recognized = true,
                             capturedAtMillis = capturedAt,
                             distanceDeg = null
@@ -354,64 +520,79 @@ fun RecognitionPanel(
                         return@collect
                     }
 
-                    translationManager.translateSpanishToEnglish(
-                        text = glosa,
+                    // Traducir con ML Kit.
 
-                        onResult = { translated ->
+                    translationManager
+                        .translateSpanishToEnglish(
 
-                            translationCache[glosa] = translated
+                            text = glosa,
 
-                            if (myEvent == eventCounter) {
+                            onResult = { translated ->
 
-                                present(
-                                    text = translated,
-                                    spanishGlosa = glosa,
-                                    outputLanguage =
-                                        OutputLanguage.ENGLISH,
-                                    recognized = true,
-                                    capturedAtMillis = capturedAt,
-                                    distanceDeg = null
-                                )
+                                translationCache[glosa] =
+                                    translated
+
+                                if (
+                                    myEvent ==
+                                    eventCounter
+                                ) {
+
+                                    present(
+                                        text = translated,
+                                        spanishGlosa = glosa,
+                                        outputLanguage =
+                                            OutputLanguage.ENGLISH,
+                                        recognized = true,
+                                        capturedAtMillis =
+                                            capturedAt,
+                                        distanceDeg = null
+                                    )
+                                }
+                            },
+
+                            onError = {
+
+                                translationNote =
+                                    "No se pudo traducir. " +
+                                            "Se muestra en español."
+
+                                if (
+                                    myEvent ==
+                                    eventCounter
+                                ) {
+
+                                    present(
+                                        text = glosa,
+                                        spanishGlosa = glosa,
+                                        outputLanguage =
+                                            OutputLanguage.SPANISH,
+                                        recognized = true,
+                                        capturedAtMillis =
+                                            capturedAt,
+                                        distanceDeg = null
+                                    )
+                                }
                             }
-                        },
-
-                        onError = {
-
-                            translationNote =
-                                "No se pudo traducir. " +
-                                        "Se muestra en español."
-
-                            if (myEvent == eventCounter) {
-
-                                present(
-                                    text = glosa,
-                                    spanishGlosa = glosa,
-                                    outputLanguage =
-                                        OutputLanguage.SPANISH,
-                                    recognized = true,
-                                    capturedAtMillis = capturedAt,
-                                    distanceDeg = null
-                                )
-                            }
-                        }
-                    )
+                        )
                 }
 
-                // =========================================
+                // =====================================
                 // MOVIMIENTO NO RECONOCIDO
-                // =========================================
+                // =====================================
 
                 is DynamicClassification.Unrecognized -> {
 
                     eventCounter++
 
                     lastDetail =
-                        if (result.ambiguousWith.isNotEmpty()) {
+                        if (
+                            result.ambiguousWith.isNotEmpty()
+                        ) {
 
                             "Movimiento parecido a: " +
-                                    result.ambiguousWith.joinToString(
-                                        " y "
-                                    ) + "."
+                                    result.ambiguousWith
+                                        .joinToString(" y ") +
+                                    "."
 
                         } else {
 
@@ -425,11 +606,15 @@ fun RecognitionPanel(
 
                     present(
                         text =
-                            if (language == OutputLanguage.ENGLISH) {
+                            if (
+                                language ==
+                                OutputLanguage.ENGLISH
+                            ) {
                                 UNRECOGNIZED_EN
                             } else {
                                 UNRECOGNIZED_ES
                             },
+
                         spanishGlosa = "",
                         outputLanguage = language,
                         recognized = false,
@@ -438,185 +623,311 @@ fun RecognitionPanel(
                     )
                 }
 
-                // =========================================
-                // SIN PLANTILLAS DINÁMICAS
-                // =========================================
+                // =====================================
+                // NO HAY PLANTILLAS COMPATIBLES
+                // =====================================
 
                 DynamicClassification.NoTemplates -> {
 
                     lastDetail =
-                        "No hay movimientos grabados " +
-                                "para la mano conectada."
+                        "No hay movimientos compatibles " +
+                                "con los guantes conectados."
                 }
             }
         }
     }
 
+    // =====================================================
+    // INTERFAZ PRINCIPAL
+    // =====================================================
 
-    // =========================================================
-    // INTERFAZ
-    // =========================================================
-
-    OutlinedCard(modifier = modifier) {
+    OutlinedCard(
+        modifier = modifier
+    ) {
 
         Column(
             modifier = Modifier.padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment =
+                Alignment.CenterHorizontally
         ) {
 
             Text(
                 text = "Traducción",
-                style = MaterialTheme.typography.titleMedium,
+                style =
+                    MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(
+                modifier = Modifier.height(4.dp)
+            )
+
+            // =================================================
+            // ESTADO DEL RECONOCIMIENTO
+            // =================================================
 
             Text(
                 text = when {
 
-                    hands == null ->
-                        "Graba al menos una seña en \"Grabar señas\" o en el Diccionario para empezar."
+                    connectedHands.isEmpty() -> {
+                        "Conecta al menos un guante."
+                    }
 
-                    missingHands.isNotEmpty() ->
-                        "Traducción detenida: conecta la mano " +
-                                missingHands.joinToString(" y ") { it.label.lowercase() } + "."
+                    dynamicTemplates.isEmpty() -> {
+                        "Graba señas dinámicas para " +
+                                "comenzar el reconocimiento."
+                    }
 
-                    else ->
-                        "Traduciendo con mano " +
-                                hands.joinToString(" y ") { it.label.lowercase() } +
-                                " · ${dynamicTemplates.count { it.hands == hands }} señas."
+                    availableTemplates.isEmpty() -> {
+                        "No hay señas dinámicas disponibles " +
+                                "para los guantes conectados."
+                    }
+
+                    else -> {
+
+                        val names = Hand.entries
+                            .filter {
+                                it in connectedHands
+                            }
+                            .joinToString(" y ") {
+                                it.label.lowercase()
+                            }
+
+                        "Reconociendo " +
+                                "${availableTemplates.size} " +
+                                "señas dinámicas · " +
+                                "Guantes conectados: $names."
+                    }
                 },
-                style = MaterialTheme.typography.bodySmall,
+
+                style =
+                    MaterialTheme.typography.bodySmall,
+
                 textAlign = TextAlign.Center,
-                color = if (isActive) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
+
+                color =
+                    if (isActive) {
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
             )
 
             // =================================================
-            // IDIOMA
+            // SELECCIÓN DE IDIOMA
             // =================================================
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(
+                modifier = Modifier.height(12.dp)
+            )
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement =
+                    Arrangement.spacedBy(8.dp),
+
                 modifier = Modifier.fillMaxWidth()
             ) {
 
                 LanguageButton(
                     text = "Español",
-                    selected = language == OutputLanguage.SPANISH,
+                    selected =
+                        language ==
+                                OutputLanguage.SPANISH,
                     enabled = true,
+
                     onClick = {
-                        language = OutputLanguage.SPANISH
+
+                        language =
+                            OutputLanguage.SPANISH
+
                         translationNote = null
                     },
+
                     modifier = Modifier.weight(1f)
                 )
 
                 LanguageButton(
-                    text = if (isPremium) "English" else "English (Premium)",
-                    selected = language == OutputLanguage.ENGLISH,
+                    text =
+                        if (isPremium) {
+                            "English"
+                        } else {
+                            "English (Premium)"
+                        },
+
+                    selected =
+                        language ==
+                                OutputLanguage.ENGLISH,
+
                     enabled = isPremium,
-                    onClick = { language = OutputLanguage.ENGLISH },
+
+                    onClick = {
+                        language =
+                            OutputLanguage.ENGLISH
+                    },
+
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            translationNote?.let {
+            // =================================================
+            // MENSAJE DE TRADUCCIÓN
+            // =================================================
 
-                Spacer(modifier = Modifier.height(4.dp))
+            translationNote?.let { note ->
+
+                Spacer(
+                    modifier = Modifier.height(4.dp)
+                )
 
                 Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = note,
+                    style =
+                        MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color =
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant
                 )
             }
 
             // =================================================
-            // TEXTO TRADUCIDO
+            // TEXTO RECONOCIDO
             // =================================================
 
             if (isTextVisible) {
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(
+                    modifier = Modifier.height(16.dp)
+                )
 
                 Text(
                     text = displayText ?: "Haz una seña…",
-                    style = MaterialTheme.typography.displaySmall,
+
+                    style =
+                        MaterialTheme.typography.displaySmall,
+
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
+
                     color = when {
-                        displayText == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                        isUnrecognized -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.primary
+
+                        displayText == null ->
+                            MaterialTheme.colorScheme
+                                .onSurfaceVariant
+
+                        isUnrecognized ->
+                            MaterialTheme.colorScheme.error
+
+                        else ->
+                            MaterialTheme.colorScheme.primary
                     }
                 )
 
-                originalText?.let {
+                originalText?.let { original ->
 
                     Text(
-                        text = "($it)",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "($original)",
+                        style =
+                            MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color =
+                            MaterialTheme.colorScheme
+                                .onSurfaceVariant
                     )
                 }
 
-                val detailLine =
-                    listOfNotNull(
-                        lastLatencyMillis?.let { "Procesado en $it ms." },
-                        lastDetail
-                    ).joinToString(" ")
+                // Mostrar latencia y distancia DTW.
+
+                val detailLine = listOfNotNull(
+
+                    lastLatencyMillis?.let {
+                        "Procesado en $it ms."
+                    },
+
+                    lastDetail
+
+                ).joinToString(" ")
 
                 if (detailLine.isNotEmpty()) {
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(
+                        modifier = Modifier.height(8.dp)
+                    )
 
                     Text(
                         text = detailLine,
-                        style = MaterialTheme.typography.bodySmall,
+                        style =
+                            MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color =
+                            MaterialTheme.colorScheme
+                                .onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(
+                modifier = Modifier.height(16.dp)
+            )
+
+            // =================================================
+            // BOTONES: TEXTO Y VOZ
+            // =================================================
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement =
+                    Arrangement.spacedBy(8.dp),
+
                 modifier = Modifier.fillMaxWidth()
             ) {
 
                 OutlinedButton(
-                    onClick = { isTextVisible = !isTextVisible },
+                    onClick = {
+                        isTextVisible = !isTextVisible
+                    },
+
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (isTextVisible) "Ocultar texto" else "Mostrar texto")
+
+                    Text(
+                        if (isTextVisible) {
+                            "Ocultar texto"
+                        } else {
+                            "Mostrar texto"
+                        }
+                    )
                 }
 
                 OutlinedButton(
                     onClick = {
+
                         isVoiceMuted = !isVoiceMuted
+
                         if (isVoiceMuted) {
                             ttsManager.stop()
                         }
                     },
+
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (isVoiceMuted) "Activar voz" else "Silenciar voz")
+
+                    Text(
+                        if (isVoiceMuted) {
+                            "Activar voz"
+                        } else {
+                            "Silenciar voz"
+                        }
+                    )
                 }
             }
         }
     }
 }
+
+// =====================================================
+// BOTÓN DE IDIOMA
+// =====================================================
 
 @Composable
 private fun LanguageButton(
@@ -628,11 +939,22 @@ private fun LanguageButton(
 ) {
 
     if (selected) {
-        Button(onClick = onClick, enabled = enabled, modifier = modifier) {
+
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier
+        ) {
             Text(text)
         }
+
     } else {
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier
+        ) {
             Text(text)
         }
     }

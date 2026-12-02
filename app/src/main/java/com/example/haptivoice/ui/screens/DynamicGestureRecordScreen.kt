@@ -1,4 +1,3 @@
-
 package com.example.haptivoice.ui.screens
 
 import androidx.activity.compose.BackHandler
@@ -18,19 +17,19 @@ import com.example.haptivoice.model.GestureTemplate
 import com.example.haptivoice.model.Hand
 import com.example.haptivoice.utils.BluetoothManager
 import com.example.haptivoice.utils.CalibrationStore
+import com.example.haptivoice.utils.CapturedMotion
 import com.example.haptivoice.utils.GestureRules
 import com.example.haptivoice.utils.ImuNormalizer
 import com.example.haptivoice.utils.MotionSignature
-import com.example.haptivoice.utils.MotionWindow
-import com.example.haptivoice.utils.MotionWindowSegmenter
+import com.example.haptivoice.utils.MultiHandMotionSegmenter
 import com.example.haptivoice.utils.SubscriptionManager
 
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-private const val TARGET_DYNAMIC_REPETITIONS = 5
-private const val MIN_DYNAMIC_REPETITIONS = 3
+private const val DYNAMIC_TARGET_REPS = 5
+private const val DYNAMIC_MIN_REPS = 3
 
 @Composable
 fun DynamicGestureRecordScreen(
@@ -47,10 +46,7 @@ fun DynamicGestureRecordScreen(
     )? = null
 ) {
 
-    // Cuando existe adminSave, la grabación
-    // corresponde al diccionario base.
     val isAdminMode = adminSave != null
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -78,24 +74,26 @@ fun DynamicGestureRecordScreen(
     val calibrations by
     calibrationStore.calibrations.collectAsState()
 
-    var selectedHand by remember {
-        mutableStateOf(Hand.LEFT)
-    }
-
     var glosa by remember(initialGlosa) {
         mutableStateOf(initialGlosa)
+    }
+
+    var useLeft by remember {
+        mutableStateOf(true)
+    }
+
+    var useRight by remember {
+        mutableStateOf(false)
     }
 
     var isRecording by remember {
         mutableStateOf(false)
     }
 
-    // Cada repetición es una trayectoria completa.
     var repetitions by remember {
         mutableStateOf<List<List<Float>>>(emptyList())
     }
 
-    // Resúmenes para mostrar al usuario.
     var movementSummaries by remember {
         mutableStateOf<List<String>>(emptyList())
     }
@@ -104,30 +102,46 @@ fun DynamicGestureRecordScreen(
         mutableStateOf("")
     }
 
-    BackHandler {
-        onNavigateBack()
+    BackHandler(onBack = onNavigateBack)
+
+    // =====================================================
+    // SELECCIÓN DE MANOS
+    // =====================================================
+
+    val selectedHands = Hand.entries.filter { hand ->
+
+        when (hand) {
+            Hand.LEFT -> useLeft
+            Hand.RIGHT -> useRight
+        }
     }
 
-    // Elegir automáticamente el guante conectado.
+    // Seleccionar los guantes conectados inicialmente.
     LaunchedEffect(connectedHands) {
 
         if (
             !isRecording &&
             repetitions.isEmpty() &&
-            selectedHand !in connectedHands &&
             connectedHands.isNotEmpty()
         ) {
-            selectedHand = connectedHands.first()
+
+            useLeft = Hand.LEFT in connectedHands
+            useRight = Hand.RIGHT in connectedHands
         }
     }
 
-    val handConnected = selectedHand in connectedHands
+    val missing = selectedHands.filterNot {
+        it in connectedHands
+    }
 
-    val handCalibrated =
-        selectedHand in calibrations.keys
+    val uncalibrated = selectedHands.filterNot {
+        it in calibrations.keys
+    }
 
-    val canUseGlove =
-        handConnected && handCalibrated
+    val canUseGloves =
+        selectedHands.isNotEmpty() &&
+                missing.isEmpty() &&
+                uncalibrated.isEmpty()
 
     val savePlan = vocabulary?.let { state ->
 
@@ -137,13 +151,12 @@ fun DynamicGestureRecordScreen(
             baseLemmas = state.baseLemmas,
             overrides = state.overrides,
             customGestures = state.customGestures,
-            freeLimit =
-                SubscriptionManager.FREE_GESTURE_LIMIT
+            freeLimit = SubscriptionManager.FREE_GESTURE_LIMIT
         )
     }
 
     val canRecordWord = if (isAdminMode) {
-        glosa.trim().isNotEmpty()
+        glosa.isNotBlank()
     } else {
         savePlan?.canRecord == true
     }
@@ -152,62 +165,67 @@ fun DynamicGestureRecordScreen(
     // CAPTURA DINÁMICA
     // =====================================================
 
-    LaunchedEffect(isRecording, selectedHand) {
+    LaunchedEffect(isRecording, useLeft, useRight) {
 
         if (!isRecording) {
             return@LaunchedEffect
         }
 
-        val detector = MotionWindowSegmenter(
-            selectedHand
+        val detector = MultiHandMotionSegmenter(
+            selectedHands.toSet()
         )
 
         bluetoothManager.sensorFrames.collect { frame ->
 
-            if (frame.hand != selectedHand) {
+            if (frame.hand !in selectedHands) {
                 return@collect
             }
-
-            val calibration =
-                calibrationStore.get(frame.hand)
-                    ?: return@collect
 
             val normalized = ImuNormalizer.normalize(
                 frame,
-                calibration
+                calibrationStore.get(frame.hand)
             )
 
-            val movement =
+            val captured =
                 detector.process(normalized)
                     ?: return@collect
 
+            // Una mano: 144 valores.
+            // Ambas manos: 288 valores.
             val signature =
-                MotionSignature.encode(movement)
+                captured.hands.flatMap { hand ->
+
+                    MotionSignature.encode(
+                        captured.windows.getValue(hand)
+                    )
+                }
+
+            val expectedSize =
+                MotionSignature.VECTOR_SIZE *
+                        selectedHands.size
 
             if (
-                signature.size !=
-                MotionSignature.VECTOR_SIZE
+                signature.size != expectedSize ||
+                signature.any { !it.isFinite() }
             ) {
                 return@collect
             }
 
             if (
-                repetitions.size >=
-                TARGET_DYNAMIC_REPETITIONS
+                repetitions.size >= DYNAMIC_TARGET_REPS
             ) {
                 return@collect
             }
 
-            repetitions = repetitions + listOf(signature)
+            repetitions = repetitions +
+                    listOf(signature)
 
             movementSummaries =
-                movementSummaries + listOf(
-                    summarizeMovement(movement)
-                )
+                movementSummaries +
+                        summarizeCapture(captured)
 
             if (
-                repetitions.size >=
-                TARGET_DYNAMIC_REPETITIONS
+                repetitions.size >= DYNAMIC_TARGET_REPS
             ) {
                 isRecording = false
             }
@@ -226,7 +244,11 @@ fun DynamicGestureRecordScreen(
     ) {
 
         Text(
-            text = "Grabar seña dinámica",
+            text = if (isAdminMode) {
+                "Grabar seña dinámica del diccionario"
+            } else {
+                "Grabar seña dinámica"
+            },
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
@@ -234,10 +256,11 @@ fun DynamicGestureRecordScreen(
         Spacer(Modifier.height(8.dp))
 
         Text(
-            text = "Graba el movimiento completo. " +
-                    "No necesitas sostener una postura " +
-                    "ni alcanzar un ángulo exacto.",
-            style = MaterialTheme.typography.bodyMedium
+            text = "Puedes utilizar la mano izquierda, " +
+                    "la derecha o ambas manos. " +
+                    "Para una seña de dos manos, " +
+                    "muévelas simultáneamente y deténlas " +
+                    "al terminar."
         )
 
         Spacer(Modifier.height(16.dp))
@@ -251,98 +274,100 @@ fun DynamicGestureRecordScreen(
             label = {
                 Text("Palabra o frase")
             },
-            placeholder = {
-                Text("Ejemplo: Hola")
-            },
             singleLine = true,
-            enabled = !isRecording,
+            enabled =
+                !isRecording && repetitions.isEmpty(),
             modifier = Modifier.fillMaxWidth()
         )
 
         Spacer(Modifier.height(12.dp))
 
         Text(
-            text = "Guante que realizará el movimiento",
+            text = "Manos que participan",
             style = MaterialTheme.typography.titleMedium
         )
 
-        Spacer(Modifier.height(8.dp))
-
         Row(
-            horizontalArrangement =
-                Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
 
-            Hand.entries.forEach { hand ->
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment =
+                    androidx.compose.ui.Alignment.CenterVertically
+            ) {
 
-                val selected =
-                    selectedHand == hand
+                Checkbox(
+                    checked = useLeft,
+                    onCheckedChange = {
+                        useLeft = it
+                    },
+                    enabled =
+                        !isRecording && repetitions.isEmpty()
+                )
 
-                if (selected) {
+                Text("Izquierda")
+            }
 
-                    Button(
-                        onClick = {
-                            selectedHand = hand
-                        },
-                        enabled =
-                            !isRecording &&
-                                    repetitions.isEmpty(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(hand.label)
-                    }
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment =
+                    androidx.compose.ui.Alignment.CenterVertically
+            ) {
 
-                } else {
+                Checkbox(
+                    checked = useRight,
+                    onCheckedChange = {
+                        useRight = it
+                    },
+                    enabled =
+                        !isRecording && repetitions.isEmpty()
+                )
 
-                    OutlinedButton(
-                        onClick = {
-                            selectedHand = hand
-                        },
-                        enabled =
-                            !isRecording &&
-                                    repetitions.isEmpty(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(hand.label)
-                    }
-                }
+                Text("Derecha")
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        if (!handConnected) {
+        if (selectedHands.isEmpty()) {
 
             Text(
-                text = "Conecta el guante " +
-                        selectedHand.label.lowercase() + ".",
-                color = MaterialTheme.colorScheme.error
-            )
-
-        } else if (!handCalibrated) {
-
-            Text(
-                text = "Primero calibra el giroscopio " +
-                        "en Sensores en vivo.",
+                text = "Selecciona al menos una mano.",
                 color = MaterialTheme.colorScheme.error
             )
         }
 
-        if (!isAdminMode && !canRecordWord && glosa.isNotBlank()) {
+        if (missing.isNotEmpty()) {
+
+            Text(
+                text = "Guantes no conectados: " +
+                        missing.joinToString { it.label },
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        if (uncalibrated.isNotEmpty()) {
+
+            Text(
+                text = "Calibra antes de grabar: " +
+                        uncalibrated.joinToString { it.label },
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        if (
+            !isAdminMode &&
+            !canRecordWord &&
+            glosa.isNotBlank()
+        ) {
 
             Text(
                 text = "Esta palabra no se puede grabar " +
-                        "con el plan o estado actual. " +
-                        "Comprueba si pertenece al " +
-                        "diccionario base o si alcanzaste " +
-                        "el límite de gestos.",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
+                        "con el plan actual o tiene restricciones.",
+                color = MaterialTheme.colorScheme.error
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
         Row(
             horizontalArrangement =
@@ -358,10 +383,9 @@ fun DynamicGestureRecordScreen(
                 enabled =
                     isRecording ||
                             (
-                                    canUseGlove &&
+                                    canUseGloves &&
                                             canRecordWord &&
-                                            repetitions.size <
-                                            TARGET_DYNAMIC_REPETITIONS
+                                            repetitions.size < DYNAMIC_TARGET_REPS
                                     ),
                 modifier = Modifier.weight(1f)
             ) {
@@ -377,6 +401,7 @@ fun DynamicGestureRecordScreen(
 
             OutlinedButton(
                 onClick = {
+
                     repetitions =
                         repetitions.dropLast(1)
 
@@ -384,8 +409,7 @@ fun DynamicGestureRecordScreen(
                         movementSummaries.dropLast(1)
                 },
                 enabled =
-                    !isRecording &&
-                            repetitions.isNotEmpty(),
+                    !isRecording && repetitions.isNotEmpty(),
                 modifier = Modifier.weight(1f)
             ) {
 
@@ -396,28 +420,28 @@ fun DynamicGestureRecordScreen(
         Spacer(Modifier.height(12.dp))
 
         Text(
-            text = "Repeticiones dinámicas: " +
-                    "${repetitions.size} de " +
-                    TARGET_DYNAMIC_REPETITIONS,
+            text = "Repeticiones: " +
+                    "${repetitions.size} de $DYNAMIC_TARGET_REPS",
             style = MaterialTheme.typography.titleMedium
         )
 
         if (isRecording) {
 
-            Spacer(Modifier.height(8.dp))
-
             Text(
-                text = "Grabando movimiento...\n" +
-                        "Realiza el gesto completo y " +
-                        "deja la mano quieta al terminar.",
+                text = if (selectedHands.size == 2) {
+                    "Esperando movimientos simultáneos " +
+                            "de ambas manos..."
+                } else {
+                    "Esperando el movimiento completo..."
+                },
                 color = MaterialTheme.colorScheme.primary
             )
         }
 
-        Spacer(Modifier.height(8.dp))
-
         movementSummaries.forEachIndexed {
                 index, summary ->
+
+            Spacer(Modifier.height(6.dp))
 
             Text(
                 text = "Rep ${index + 1}: $summary",
@@ -427,6 +451,10 @@ fun DynamicGestureRecordScreen(
 
         Spacer(Modifier.height(16.dp))
 
+        // =====================================================
+        // GUARDAR
+        // =====================================================
+
         Row(
             horizontalArrangement =
                 Arrangement.spacedBy(8.dp),
@@ -434,61 +462,41 @@ fun DynamicGestureRecordScreen(
         ) {
 
             Button(
-
                 onClick = {
 
                     val template = GestureTemplate(
                         id = UUID.randomUUID().toString(),
                         glosa = glosa.trim(),
-                        hands = listOf(selectedHand),
+                        hands = selectedHands.toList(),
                         isRest = false,
                         repetitions = repetitions,
-                        createdAtEpochMillis = System.currentTimeMillis(),
+                        createdAtEpochMillis =
+                            System.currentTimeMillis(),
                         templateVersion = 2,
-                        featureSet = MotionSignature.FEATURE_SET,
+                        featureSet =
+                            if (selectedHands.size == 2) {
+                                MotionSignature.DUAL_FEATURE_SET
+                            } else {
+                                MotionSignature.FEATURE_SET
+                            },
                         kind = MotionSignature.KIND
                     )
 
                     scope.launch {
 
-                        if (adminSave != null) {
+                        try {
 
-                            // =========================================
-                            // MODO ADMINISTRADOR
-                            // Guardar en el borrador del diccionario base
-                            // =========================================
+                            if (adminSave != null) {
 
-                            try {
-
+                                // Diccionario base del administrador.
                                 message = adminSave(
                                     template.glosa,
                                     template
                                 )
 
-                                repetitions = emptyList()
-                                movementSummaries = emptyList()
+                            } else {
 
-                                // Conservamos la palabra para permitir
-                                // nuevas grabaciones del mismo lema.
-
-                            } catch (exception: Exception) {
-
-                                message =
-                                    "No se pudo guardar la seña del " +
-                                            "diccionario base: " +
-                                            (exception.localizedMessage
-                                                ?: "error desconocido")
-                            }
-
-                        } else {
-
-                            // =========================================
-                            // MODO USUARIO
-                            // Guardar como gesto personal
-                            // =========================================
-
-                            try {
-
+                                // Gestos personales.
                                 when (
                                     val result =
                                         repository.saveRecordedGesture(
@@ -499,36 +507,40 @@ fun DynamicGestureRecordScreen(
                                 ) {
 
                                     is SaveGestureResult.Saved -> {
-
                                         message =
-                                            "Movimiento \"${result.glosa}\" " +
-                                                    "guardado correctamente."
-
-                                        repetitions = emptyList()
-                                        movementSummaries = emptyList()
-                                        glosa = ""
+                                            "Movimiento " +
+                                                    "\"${result.glosa}\" guardado."
                                     }
 
                                     is SaveGestureResult.Rejected -> {
                                         message = result.reason
+                                        return@launch
                                     }
                                 }
-
-                            } catch (exception: Exception) {
-
-                                message =
-                                    "No se pudo guardar la seña: " +
-                                            (exception.localizedMessage
-                                                ?: "error desconocido")
                             }
+
+                            repetitions = emptyList()
+                            movementSummaries = emptyList()
+
+                            if (!isAdminMode) {
+                                glosa = ""
+                            }
+
+                        } catch (error: Exception) {
+
+                            message =
+                                "Error al guardar: " +
+                                        (
+                                                error.localizedMessage
+                                                    ?: "desconocido"
+                                                )
                         }
                     }
                 },
                 enabled =
                     !isRecording &&
                             canRecordWord &&
-                            repetitions.size >=
-                            MIN_DYNAMIC_REPETITIONS,
+                            repetitions.size >= DYNAMIC_MIN_REPS,
                 modifier = Modifier.weight(1f)
             ) {
 
@@ -560,7 +572,7 @@ fun DynamicGestureRecordScreen(
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
 
         HorizontalDivider()
 
@@ -571,44 +583,56 @@ fun DynamicGestureRecordScreen(
             style = MaterialTheme.typography.titleMedium
         )
 
-        vocabulary?.customGestures
-            .orEmpty()
-            .filter {
-                it.template.kind == MotionSignature.KIND
-            }
-            .forEach { gesture ->
+        if (isAdminMode) {
 
-                Spacer(Modifier.height(8.dp))
+            Text(
+                "Estos lemas se guardan en el " +
+                        "borrador del diccionario del administrador."
+            )
 
-                OutlinedCard(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+        } else {
 
-                    Text(
-                        text = gesture.glosa +
-                                " · " +
-                                gesture.template.repetitions.size +
-                                " repeticiones",
-                        modifier = Modifier.padding(12.dp)
-                    )
+            vocabulary?.customGestures
+                .orEmpty()
+                .filter {
+                    it.template.kind == MotionSignature.KIND
                 }
-            }
+                .forEach { gesture ->
+
+                    Spacer(Modifier.height(8.dp))
+
+                    OutlinedCard(
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+
+                        Text(
+                            text = "${gesture.glosa} · " +
+                                    gesture.template.hands.joinToString {
+                                        it.label
+                                    } +
+                                    " · ${gesture.template.repetitions.size} " +
+                                    "repeticiones",
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+        }
 
         Spacer(Modifier.height(24.dp))
     }
 }
 
-private fun summarizeMovement(
-    movement: MotionWindow
+private fun summarizeCapture(
+    captured: CapturedMotion
 ): String {
 
-    val axis = listOf(
-        "X", "Y", "Z"
-    )[movement.dominantAxis]
+    return captured.hands.joinToString(" | ") { hand ->
 
-    return "duración ${movement.durationMillis} ms, " +
-            "rango ${"%.0f".format(movement.angularRangeDeg)}°, " +
-            "eje $axis, " +
-            "${movement.directionChanges} cambios de dirección, " +
-            "${movement.points.size} muestras"
+        val window =
+            captured.windows.getValue(hand)
+
+        "${hand.code}: ${window.durationMillis} ms, " +
+                "${"%.0f".format(window.angularRangeDeg)}°, " +
+                "${window.directionChanges} cambios"
+    }
 }

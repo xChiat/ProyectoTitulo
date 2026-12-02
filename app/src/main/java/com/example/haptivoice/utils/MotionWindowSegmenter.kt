@@ -328,22 +328,22 @@ class MotionWindowSegmenter(
         // Umbrales experimentales.
         // Se ajustarán con los guantes reales.
 
-        private const val START_GYRO_DPS = 25f
+        private const val START_GYRO_DPS = 16f
         private const val STOP_GYRO_DPS = 12f
 
-        private const val START_ACCEL_CHANGE_G = 0.10f
+        private const val START_ACCEL_CHANGE_G = 0.06f
         private const val STOP_ACCEL_CHANGE_G = 0.05f
 
-        private const val END_QUIET_MS = 320L
-        private const val MAX_DURATION_MS = 2500L
+        private const val END_QUIET_MS = 430L
+        private const val MAX_DURATION_MS = 3500L
         private const val MIN_DURATION_MS = 250L
 
-        private const val MAX_GAP_MS = 220L
+        private const val MAX_GAP_MS = 300L
         private const val COOLDOWN_MS = 250L
 
         private const val MIN_POINTS = 6
-        private const val MIN_ANGLE_DEG = 18f
-        private const val MIN_ACCEL_PEAK_G = 0.16f
+        private const val MIN_ANGLE_DEG = 14f
+        private const val MIN_ACCEL_PEAK_G = 0.12f
 
         private const val REVERSAL_DPS = 16f
         private const val MIN_SWEEP_DEG = 10f
