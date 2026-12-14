@@ -2,6 +2,13 @@ package com.example.haptivoice.ui.screens
 
 import android.app.Activity
 import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import com.example.haptivoice.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -259,6 +266,43 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.Bottom,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+
+
+                    // =========================================================
+                    // LOGO OFICIAL Y BIENVENIDA
+                    // =========================================================
+
+                    Spacer(
+                        modifier = Modifier.height(12.dp)
+                    )
+
+                    Image(
+                        painter = painterResource(
+                            id = R.mipmap.ic_launcher_foreground
+                        ),
+                        contentDescription = "Logo de HaptiVoice",
+                        modifier = Modifier.size(272.dp),
+                        contentScale = ContentScale.Fit
+                    )
+
+                    Text(
+                        text = "Bienvenido a HaptiVoice",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                    )
+
+                    // Se aumenta el espacio debajo de la
+                    // bienvenida para subir el logo y el texto,
+                    // manteniendo la tarjeta Premium abajo.
+
+                    Spacer(
+                        modifier = Modifier.height(96.dp)
+                    )
 
                     // =========================================================
                     // TARJETA DE SUSCRIPCIÓN PREMIUM

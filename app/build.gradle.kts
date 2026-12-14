@@ -15,8 +15,8 @@ android {
         applicationId = "cl.h1p0c.haptivoice"
         minSdk = 24
         targetSdk = 37
-        versionCode = 22
-        versionName = "3.1"
+        versionCode = 28
+        versionName = "3.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

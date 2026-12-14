@@ -67,8 +67,6 @@ data class PublishedVersion(
  * a dictionary_publications con una versión nueva. Los
  * teléfonos solo descargan publicaciones, nunca el borrador.
  *
- * Los lemas no se borran: se desactivan (isActive = false),
- * para no romper las reasignaciones premium que apuntan a ellos.
  *
  * Las reglas de Firestore exigen admin == true para escribir.
  */
@@ -200,6 +198,12 @@ class AdminDictionaryRepository {
                     "updatedBy" to FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
                 )
             )
+            .await()
+    }
+    suspend fun deleteLemma(lemmaId: String) {
+
+        lemmas.document(lemmaId)
+            .delete()
             .await()
     }
 

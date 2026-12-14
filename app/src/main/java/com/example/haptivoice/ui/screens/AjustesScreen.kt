@@ -1,4 +1,3 @@
-
 package com.example.haptivoice.ui.screens
 
 import android.content.Intent
@@ -40,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch // NUEVO
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -66,6 +66,7 @@ import com.example.haptivoice.utils.SubscriptionManager
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.haptivoice.utils.TermsConfig
+import com.example.haptivoice.utils.VoicePreference // NUEVO
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,6 +100,12 @@ fun AjustesScreen(
     // NUEVO: controlar el diálogo de términos de servicio
     var showTermsDialog by rememberSaveable {
         mutableStateOf(false)
+    }
+
+    // NUEVO: voz Premium (Google Cloud) o voz local de Android.
+    // TextToSpeechManager lee esta preferencia en cada palabra.
+    var usePremiumVoice by remember {
+        mutableStateOf(VoicePreference.usePremium(context))
     }
 
     Column(
@@ -352,6 +359,32 @@ fun AjustesScreen(
                 "Básico (Free-Tier)"
             }
         )
+
+        // ==========================================
+        // NUEVO: VOZ PREMIUM O VOZ LOCAL
+        // Solo con Premium activo. Apagado = voz del
+        // teléfono (más rápida y sin internet).
+        // ==========================================
+        if (isPremium) {
+            SettingsItem(
+                icon = Icons.Default.RecordVoiceOver,
+                title = "Usar voz Premium",
+                subtitle = if (usePremiumVoice) {
+                    "Voz de Google Cloud (requiere internet)"
+                } else {
+                    "Voz local del teléfono (más rápida, sin internet)"
+                },
+                trailingContent = {
+                    Switch(
+                        checked = usePremiumVoice,
+                        onCheckedChange = { checked ->
+                            usePremiumVoice = checked
+                            VoicePreference.setUsePremium(context, checked)
+                        }
+                    )
+                }
+            )
+        }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 

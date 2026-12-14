@@ -42,6 +42,7 @@ import com.example.haptivoice.data.admin.AdminLemma
 import com.example.haptivoice.data.sync.VocabularySyncScheduler
 import com.example.haptivoice.utils.BluetoothManager
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.filled.Delete
 
 // =============================================================
 // ADMINISTRACIÓN DEL DICCIONARIO BASE (ETAPA 8, CU-012)
@@ -83,6 +84,13 @@ fun AdminDictionaryScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var isPublishing by remember { mutableStateOf(false) }
     var confirmPublish by remember { mutableStateOf(false) }
+
+    // Lema que se pide borrar (espera confirmación).
+    var pendingDelete by remember { mutableStateOf<AdminLemma?>(null) }
+
+    // Un borrado no cambia updatedAt de ningún lema, así que
+    // lo marcamos aparte para avisar que hay que publicar.
+    var deletedSincePublish by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onNavigateBack)
 
@@ -129,7 +137,8 @@ fun AdminDictionaryScreen(
 
     // Hay cambios en el borrador posteriores a la última publicación.
     val hasDraftChanges =
-        allLemmas.any { it.updatedAtMillis > (published?.publishedAtMillis ?: 0L) }
+        deletedSincePublish ||
+                allLemmas.any { it.updatedAtMillis > (published?.publishedAtMillis ?: 0L) }
 
     Column(
         modifier = modifier
@@ -242,6 +251,10 @@ fun AdminDictionaryScreen(
                         message = null
                         recordGlosa = lemma.glosa
                     },
+                    onDelete = {
+                        message = null
+                        pendingDelete = lemma
+                    },
                     onActiveChange = { active ->
                         scope.launch {
                             message =
@@ -287,6 +300,7 @@ fun AdminDictionaryScreen(
                             message =
                                 try {
                                     val (version, count) = repository.publish()
+                                    deletedSincePublish = false
 
                                     // Este teléfono también descarga la versión nueva.
                                     VocabularySyncScheduler.request(context)
@@ -310,6 +324,48 @@ fun AdminDictionaryScreen(
                 }
             }
         )
+        pendingDelete?.let { lemma ->
+
+            AlertDialog(
+                onDismissRequest = { pendingDelete = null },
+                title = { Text("Eliminar \"${lemma.glosa}\"") },
+                text = {
+                    Text(
+                        "Se borrará del borrador de forma definitiva, con todas sus " +
+                                "repeticiones grabadas. Desaparecerá de los teléfonos " +
+                                "cuando publiques. Si solo quieres ocultarla, usa el interruptor."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+
+                            pendingDelete = null
+
+                            scope.launch {
+                                message =
+                                    try {
+                                        repository.deleteLemma(lemma.lemmaId)
+                                        deletedSincePublish = true
+                                        "\"${lemma.glosa}\" eliminada del borrador. " +
+                                                "Publica para quitarla de los teléfonos."
+                                    } catch (exception: Exception) {
+                                        "No se pudo eliminar: " +
+                                                (exception.localizedMessage ?: "error desconocido")
+                                    }
+                            }
+                        }
+                    ) {
+                        Text("Eliminar", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDelete = null }) {
+                        Text("Cancelar")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -317,6 +373,7 @@ fun AdminDictionaryScreen(
 private fun AdminLemmaRow(
     lemma: AdminLemma,
     onRecord: () -> Unit,
+    onDelete: () -> Unit,
     onActiveChange: (Boolean) -> Unit
 ) {
 
@@ -358,6 +415,14 @@ private fun AdminLemmaRow(
                 Icon(
                     imageVector = Icons.Default.Edit,
                     contentDescription = "Regrabar ${lemma.glosa}"
+                )
+            }
+
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Eliminar ${lemma.glosa}",
+                    tint = MaterialTheme.colorScheme.error
                 )
             }
 

@@ -47,6 +47,8 @@ class MotionWindowSegmenter(
     private var cooldownUntil = 0L
     private var peakAccelChange = 0f
 
+    private var lastTimeMillis = 0L
+
     fun reset() {
         points.clear()
         previous = null
@@ -55,6 +57,7 @@ class MotionWindowSegmenter(
         consecutiveActive = 0
         cooldownUntil = 0L
         peakAccelChange = 0f
+        lastTimeMillis = 0L
     }
 
     fun process(frame: NormalizedFrame): MotionWindow? {
@@ -75,19 +78,34 @@ class MotionWindowSegmenter(
         }
 
         val before = previous
-        val now = frame.receivedAtMillis
+        var now = frame.receivedAtMillis
 
-        // No combinar movimientos separados por
-        // pérdidas de datos o tiempos incorrectos.
-        if (
-            before != null &&
-            (
-                    now <= before.receivedAtMillis ||
-                            now - before.receivedAtMillis > MAX_GAP_MS
-                    )
-        ) {
-            reset()
+        if (before != null) {
+
+            /*
+             * BLE entrega varias notificaciones en un mismo evento
+             * de conexión: llegan con el mismo milisegundo o apenas
+             * desordenadas. No es pérdida de datos, así que se
+             * separan 1 ms para conservar el orden.
+             */
+            if (
+                now <= lastTimeMillis &&
+                lastTimeMillis - now <= MAX_JITTER_MS
+            ) {
+                now = lastTimeMillis + 1
+            }
+
+            // Reiniciar solo ante un salto atrás real o
+            // un hueco largo (tramas perdidas).
+            if (
+                now <= lastTimeMillis ||
+                now - lastTimeMillis > MAX_GAP_MS
+            ) {
+                reset()
+            }
         }
+
+        lastTimeMillis = now
 
         val reference = previous
         previous = frame
@@ -339,6 +357,7 @@ class MotionWindowSegmenter(
         private const val MIN_DURATION_MS = 250L
 
         private const val MAX_GAP_MS = 300L
+        private const val MAX_JITTER_MS = 40L
         private const val COOLDOWN_MS = 250L
 
         private const val MIN_POINTS = 6

@@ -3,6 +3,7 @@ package com.example.haptivoice.utils
 import com.example.haptivoice.model.GestureTemplate
 import com.example.haptivoice.model.Hand
 import com.example.haptivoice.model.NormalizedFrame
+import kotlin.math.sqrt
 
 /**
  * Reconocimiento dinámico:
@@ -40,6 +41,11 @@ class MultiHandDynamicRecognitionEngine(
     private val lastRecognizedAt =
         mutableMapOf<String, Long>()
 
+    // Giros recientes de cada mano: (momento, velocidad en °/s).
+    // Sirve para saber si la otra mano participó en la seña.
+    private val motionHistory =
+        connectedHands.associateWith { ArrayDeque<Pair<Long, Float>>() }
+
     fun process(
         frame: NormalizedFrame
     ): DynamicRecognitionEvent? {
@@ -48,6 +54,23 @@ class MultiHandDynamicRecognitionEngine(
             detectors[frame.hand] ?: return null
 
         val now = frame.receivedAtMillis
+
+        // Registrar el giro de esta mano.
+        val gyroSpeed = sqrt(
+            frame.gyroDps.sumOf { (it * it).toDouble() }
+        ).toFloat()
+
+        motionHistory[frame.hand]?.let { history ->
+            if (gyroSpeed >= ANY_MOTION_DPS) {
+                history.addLast(now to gyroSpeed)
+            }
+            while (
+                history.isNotEmpty() &&
+                now - history.first().first > MOTION_HISTORY_MS
+            ) {
+                history.removeFirst()
+            }
+        }
 
         detector.process(frame)?.let { finished ->
             pending[frame.hand] = finished
@@ -106,21 +129,20 @@ class MultiHandDynamicRecognitionEngine(
             }
 
             // Si ninguna seña de ambas manos coincide,
-            // comprobar si era una seña individual.
+            // comprobar si era una seña individual
+            // (solo vale si la otra mano estuvo quieta).
 
             val independent = listOfNotNull(
 
                 singles[Hand.LEFT]
-                    ?.takeIf {
-                        it.templateCount > 0
-                    }
-                    ?.classify(left),
+                    ?.takeIf { it.templateCount > 0 }
+                    ?.classify(left)
+                    ?.let { gateSingle(it, left) },
 
                 singles[Hand.RIGHT]
-                    ?.takeIf {
-                        it.templateCount > 0
-                    }
+                    ?.takeIf { it.templateCount > 0 }
                     ?.classify(right)
+                    ?.let { gateSingle(it, right) }
             )
 
             val recognized = independent
@@ -141,28 +163,25 @@ class MultiHandDynamicRecognitionEngine(
         // RECONOCIMIENTO INDIVIDUAL
         // =============================================
 
-        // Si hay señas bimanuales, esperar un poco
-        // por la posible segunda mano.
-        //
-        // Antes: 950 ms.
-        // Ahora: 400 ms.
-        //
-        // Si no existen señas bimanuales,
-        // procesar inmediatamente.
-
-        val waitMillis =
-            if (pairs.templateCount > 0) {
-                400L
-            } else {
-                0L
-            }
+        // Esperar 400 ms a la otra mano solo si hay
+        // señas de dos manos Y la otra mano se movió
+        // durante esta seña. Si estuvo quieta, no hay
+        // seña de dos manos posible: responder ya.
 
         val eligible = pending.entries
             .filter { (_, window) ->
 
-                now -
-                        window.points.last().timeMillis >=
-                        waitMillis
+                val waitMillis =
+                    if (
+                        pairs.templateCount > 0 &&
+                        otherHandActive(window)
+                    ) {
+                        400L
+                    } else {
+                        0L
+                    }
+
+                now - window.points.last().timeMillis >= waitMillis
             }
             .sortedBy {
                 it.value.points.last().timeMillis
@@ -179,8 +198,10 @@ class MultiHandDynamicRecognitionEngine(
                 continue
             }
 
-            val result =
-                classifier.classify(window)
+            val result = gateSingle(
+                classifier.classify(window),
+                window
+            )
 
             val event = emit(
                 result,
@@ -201,6 +222,65 @@ class MultiHandDynamicRecognitionEngine(
         }
 
         return null
+    }
+
+    // =============================================
+    // ¿PARTICIPÓ LA OTRA MANO?
+    // =============================================
+
+    private fun otherHandFrames(
+        window: MotionWindow,
+        minDps: Float
+    ): Int {
+
+        val other =
+            if (window.hand == Hand.LEFT) Hand.RIGHT else Hand.LEFT
+
+        // Si el otro guante no está conectado, no se puede saber.
+        val history = motionHistory[other] ?: return 0
+
+        val start = window.points.first().timeMillis - OTHER_HAND_MARGIN_MS
+        val end = window.points.last().timeMillis + OTHER_HAND_MARGIN_MS
+
+        return history.count { (time, speed) ->
+            time in start..end && speed >= minDps
+        }
+    }
+
+    // Giro fuerte: la otra mano hizo parte de la seña
+    // (por ejemplo Porfavor, no Ir).
+    private fun otherHandMoved(window: MotionWindow): Boolean =
+        otherHandFrames(window, OTHER_HAND_ACTIVE_DPS) >= OTHER_HAND_MIN_FRAMES
+
+    // Cualquier movimiento, aunque sea suave: podría ser la
+    // otra mitad de una seña de dos manos, vale la pena esperar.
+    private fun otherHandActive(window: MotionWindow): Boolean =
+        otherHandFrames(window, ANY_MOTION_DPS) >= 2
+
+    /*
+     * Una seña grabada con una sola mano solo vale si la otra
+     * mano estuvo quieta. Si las dos se movieron, era una seña
+     * de dos manos.
+     */
+    private fun gateSingle(
+        result: DynamicClassification,
+        window: MotionWindow
+    ): DynamicClassification {
+
+        if (
+            result is DynamicClassification.Recognized &&
+            otherHandMoved(window)
+        ) {
+            return DynamicClassification.Unrecognized(
+                bestDistance = result.distance,
+                ambiguousWith = listOf(
+                    result.template.glosa,
+                    "seña de dos manos"
+                )
+            )
+        }
+
+        return result
     }
 
     // =============================================
@@ -247,6 +327,17 @@ class MultiHandDynamicRecognitionEngine(
             classification = result,
             capturedAtMillis = at
         )
+    }
+
+    companion object {
+        // Movimiento mínimo (igual que START_GYRO_DPS del segmentador).
+        private const val ANY_MOTION_DPS = 16f
+        // Giro que cuenta como "la otra mano participó" (en reposo: < 20 °/s).
+        private const val OTHER_HAND_ACTIVE_DPS = 60f
+        // Tramas con giro fuerte necesarias (evita picos sueltos).
+        private const val OTHER_HAND_MIN_FRAMES = 4
+        private const val OTHER_HAND_MARGIN_MS = 150L
+        private const val MOTION_HISTORY_MS = 5000L
     }
 }
 

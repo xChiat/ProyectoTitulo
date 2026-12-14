@@ -251,7 +251,7 @@ internal object ImuMotionMatch {
             maxAllowed.coerceIn(0.20f, 0.70f)
 
         if (reps.size < 3) {
-            return min(allowed, 0.43f)
+            return min(allowed, 0.38f)
         }
 
         // Para cada repetición, buscar su grabación
@@ -270,15 +270,15 @@ internal object ImuMotionMatch {
             .sorted()
 
         if (nearest.isEmpty()) {
-            return min(allowed, 0.43f)
+            return min(allowed, 0.38f)
         }
 
         val middle =
             nearest[nearest.size / 2]
 
         val estimated =
-            (0.24f + 1.60f * middle)
-                .coerceIn(0.36f, 0.56f)
+            (0.12f + 1.60f * middle)
+                .coerceIn(0.32f, 0.42f)
 
         return min(allowed, estimated)
     }

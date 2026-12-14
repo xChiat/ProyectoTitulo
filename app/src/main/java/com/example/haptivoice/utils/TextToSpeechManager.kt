@@ -1,4 +1,3 @@
-
 package com.example.haptivoice.utils
 
 import android.content.Context
@@ -255,7 +254,9 @@ class TextToSpeechManager(
      *   Reproduce utilizando Android TTS.
      *
      * HIGH:
-     *   Solicita audio Neural2 a Google Cloud.
+     *   Solicita audio Neural2 a Google Cloud,
+     *   salvo que el usuario haya elegido la voz local
+     *   en Ajustes (VoicePreference).
      *
      * Si Google Cloud falla, intenta la voz local.
      *
@@ -291,11 +292,14 @@ class TextToSpeechManager(
 
         val token = premiumPurchaseToken
 
+        // NUEVO: con Premium activo, el usuario puede
+        // preferir la voz local (más rápida, sin internet).
         val useCloud =
             selectedTier == VoiceQualityTier.HIGH &&
                     premiumAccess &&
                     !token.isNullOrBlank() &&
-                    flushQueue
+                    flushQueue &&
+                    VoicePreference.usePremium(appContext)
 
         // =================================================
         // VOZ PREMIUM

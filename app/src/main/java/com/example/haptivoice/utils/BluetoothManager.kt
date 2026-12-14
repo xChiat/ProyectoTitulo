@@ -492,6 +492,12 @@ class BluetoothManager(
                         _incomingMessage.value =
                             "No se pudo pedir MTU grande. Buscando servicios..."
 
+                        // NUEVO: intervalo de conexión corto
+                        // (~7.5–15 ms) aunque falle el MTU.
+                        gatt.requestConnectionPriority(
+                            BluetoothGatt.CONNECTION_PRIORITY_HIGH
+                        )
+
                         gatt.discoverServices()
                     }
 
@@ -572,6 +578,12 @@ class BluetoothManager(
                     } else {
                         "MTU no negociado (estado $status). Buscando servicios..."
                     }
+
+                // NUEVO: intervalo de conexión corto (~7.5–15 ms).
+                // Las tramas llegan antes y menos agrupadas.
+                gatt.requestConnectionPriority(
+                    BluetoothGatt.CONNECTION_PRIORITY_HIGH
+                )
 
                 gatt.discoverServices()
             }

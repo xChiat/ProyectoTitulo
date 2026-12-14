@@ -26,9 +26,13 @@ import com.example.haptivoice.utils.SubscriptionManager
 
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 import java.util.UUID
 
+import com.example.haptivoice.utils.ImuMotionMatch
+
 private const val DYNAMIC_TARGET_REPS = 5
+private const val ADMIN_TARGET_REPS = 8
 private const val DYNAMIC_MIN_REPS = 3
 
 @Composable
@@ -47,6 +51,8 @@ fun DynamicGestureRecordScreen(
 ) {
 
     val isAdminMode = adminSave != null
+    val targetReps =
+        if (isAdminMode) ADMIN_TARGET_REPS else DYNAMIC_TARGET_REPS
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -100,6 +106,13 @@ fun DynamicGestureRecordScreen(
 
     var message by remember {
         mutableStateOf("")
+    }
+
+    // Diagnóstico del guante mientras se graba.
+    var liveInfo by remember { mutableStateOf("") }
+
+    val repQuality = remember(repetitions) {
+        RepQuality.of(repetitions)
     }
 
     BackHandler(onBack = onNavigateBack)
@@ -175,6 +188,14 @@ fun DynamicGestureRecordScreen(
             selectedHands.toSet()
         )
 
+        liveInfo = "Sin tramas del guante todavía..."
+
+        var windowStart = 0L
+        var windowFrames = 0
+        var sameMsFrames = 0
+        var lastArrival = 0L
+        var peakGyro = 0.0
+
         bluetoothManager.sensorFrames.collect { frame ->
 
             if (frame.hand !in selectedHands) {
@@ -185,6 +206,32 @@ fun DynamicGestureRecordScreen(
                 frame,
                 calibrationStore.get(frame.hand)
             )
+
+            // ---- Diagnóstico (1 vez por segundo) ----
+            val arrival = normalized.receivedAtMillis
+            if (arrival == lastArrival) sameMsFrames++
+            lastArrival = arrival
+            windowFrames++
+            peakGyro = maxOf(
+                peakGyro,
+                sqrt(normalized.gyroDps.sumOf { (it * it).toDouble() })
+            )
+            if (windowStart == 0L) windowStart = arrival
+
+            val span = arrival - windowStart
+            if (span >= 1000L) {
+                liveInfo =
+                    "${frame.hand.label}: ${windowFrames * 1000 / span} tramas/s" +
+                            " · $sameMsFrames en el mismo ms" +
+                            " · giro máx ${"%.0f".format(peakGyro)} °/s" +
+                            " · |a| ${"%.2f".format(normalized.accelMagnitudeG)} g" +
+                            if (!normalized.isGyroCalibrated) " · SIN CALIBRAR" else ""
+                windowStart = arrival
+                windowFrames = 0
+                sameMsFrames = 0
+                peakGyro = 0.0
+            }
+            // ---- Fin diagnóstico ----
 
             val captured =
                 detector.process(normalized)
@@ -212,7 +259,7 @@ fun DynamicGestureRecordScreen(
             }
 
             if (
-                repetitions.size >= DYNAMIC_TARGET_REPS
+                repetitions.size >= targetReps
             ) {
                 return@collect
             }
@@ -225,7 +272,7 @@ fun DynamicGestureRecordScreen(
                         summarizeCapture(captured)
 
             if (
-                repetitions.size >= DYNAMIC_TARGET_REPS
+                repetitions.size >= targetReps
             ) {
                 isRecording = false
             }
@@ -385,7 +432,7 @@ fun DynamicGestureRecordScreen(
                             (
                                     canUseGloves &&
                                             canRecordWord &&
-                                            repetitions.size < DYNAMIC_TARGET_REPS
+                                            repetitions.size < targetReps
                                     ),
                 modifier = Modifier.weight(1f)
             ) {
@@ -421,12 +468,11 @@ fun DynamicGestureRecordScreen(
 
         Text(
             text = "Repeticiones: " +
-                    "${repetitions.size} de $DYNAMIC_TARGET_REPS",
+                    "${repetitions.size} de $targetReps",
             style = MaterialTheme.typography.titleMedium
         )
 
         if (isRecording) {
-
             Text(
                 text = if (selectedHands.size == 2) {
                     "Esperando movimientos simultáneos " +
@@ -436,16 +482,71 @@ fun DynamicGestureRecordScreen(
                 },
                 color = MaterialTheme.colorScheme.primary
             )
+            if (liveInfo.isNotBlank()) {
+                Text(
+                    text = liveInfo,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        movementSummaries.forEachIndexed {
-                index, summary ->
+        movementSummaries.forEachIndexed { index, summary ->
 
             Spacer(Modifier.height(6.dp))
 
+            val nearest = repQuality.nearest.getOrNull(index)
+            val isOutlier = index in repQuality.outliers
+
+            Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+
+                Text(
+                    text = "Rep ${index + 1}: $summary" +
+                            (nearest?.let { " · dist ${"%.3f".format(it)}" } ?: "") +
+                            if (isOutlier) " · DISTINTA" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isOutlier) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+
+                TextButton(
+                    onClick = {
+                        repetitions =
+                            repetitions.filterIndexed { i, _ -> i != index }
+                        movementSummaries =
+                            movementSummaries.filterIndexed { i, _ -> i != index }
+                    },
+                    enabled = !isRecording
+                ) {
+                    Text("Quitar")
+                }
+            }
+        }
+
+        repQuality.limit?.let { limit ->
+
+            Spacer(Modifier.height(8.dp))
+
             Text(
-                text = "Rep ${index + 1}: $summary",
-                style = MaterialTheme.typography.bodySmall
+                text = "Tolerancia de la seña: ${"%.3f".format(limit)}" +
+                        when {
+                            limit <= 0.40f -> " · repeticiones muy parecidas"
+                            limit >= 0.53f -> " · repeticiones dispersas, revisa las marcadas"
+                            else -> ""
+                        },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (limit >= 0.53f) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
 
@@ -634,5 +735,89 @@ private fun summarizeCapture(
         "${hand.code}: ${window.durationMillis} ms, " +
                 "${"%.0f".format(window.angularRangeDeg)}°, " +
                 "${window.directionChanges} cambios"
+    }
+}
+
+// =====================================================
+// CALIDAD DE LAS REPETICIONES
+// =====================================================
+
+/*
+ * nearest[i]: distancia de la repetición i a su repetición
+ * más parecida (la misma medida que usa el clasificador).
+ * outliers: repeticiones que se alejan claramente del resto
+ * (por ejemplo, subir o bajar la mano capturado por error).
+ * limit: tolerancia que tendrá la seña al reconocerla.
+ *
+ * Umbrales experimentales: los ajustaremos con datos reales.
+ */
+private data class RepQuality(
+    val nearest: List<Float>,
+    val outliers: Set<Int>,
+    val limit: Float?
+) {
+
+    companion object {
+
+        private const val OUTLIER_MIN = 0.20f
+        private const val OUTLIER_FACTOR = 1.8f
+
+        fun of(reps: List<List<Float>>): RepQuality {
+
+            if (reps.size < 2) {
+                return RepQuality(emptyList(), emptySet(), null)
+            }
+
+            val nearest = reps.indices.map { i ->
+                reps.indices
+                    .filter { it != i }
+                    .minOf { j -> repDistance(reps[i], reps[j]) }
+            }
+
+            if (reps.size < 3) {
+                return RepQuality(nearest, emptySet(), null)
+            }
+
+            val median = nearest.sorted()[nearest.size / 2]
+            val threshold = maxOf(OUTLIER_MIN, median * OUTLIER_FACTOR)
+
+            return RepQuality(
+                nearest = nearest,
+                outliers = nearest.indices
+                    .filter { nearest[it] > threshold }
+                    .toSet(),
+                limit = ImuMotionMatch.adaptiveLimit(
+                    reps,
+                    maxAllowed = 0.56f,
+                    distance = ::repDistance
+                )
+            )
+        }
+    }
+}
+
+// Misma distancia que usan los clasificadores de una y dos manos.
+private fun repDistance(a: List<Float>, b: List<Float>): Float {
+
+    val single = MotionSignature.VECTOR_SIZE
+
+    return when {
+
+        a.size == single && b.size == single ->
+            ImuMotionMatch.distance(a, b)
+
+        a.size == 2 * single && b.size == 2 * single -> {
+
+            val left = ImuMotionMatch.distance(
+                a.subList(0, single), b.subList(0, single)
+            )
+            val right = ImuMotionMatch.distance(
+                a.subList(single, 2 * single), b.subList(single, 2 * single)
+            )
+
+            0.35f * minOf(left, right) + 0.65f * maxOf(left, right)
+        }
+
+        else -> Float.POSITIVE_INFINITY
     }
 }

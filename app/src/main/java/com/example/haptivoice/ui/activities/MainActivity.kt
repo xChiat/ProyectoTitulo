@@ -9,6 +9,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -44,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -279,26 +283,29 @@ fun AuthPromptScreen(
     val context = LocalContext.current
     val webClientId = stringResource(R.string.default_web_client_id)
 
+    // Esta imagen ya existe dentro del proyecto:
+    // res/mipmap-*/ic_launcher_foreground.webp
+    // Es el mismo logo oficial en versión transparente.
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(bg)
-            .padding(16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Default.GraphicEq,
-            contentDescription = "Logo",
-            modifier = Modifier.size(80.dp),
-            tint = primary_btn
+        Image(
+            painter = painterResource(R.mipmap.ic_launcher_foreground),
+            contentDescription = "Logo de HaptiVoice",
+            modifier = Modifier.size(260.dp)
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         OutlinedCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(30.dp),
             colors = CardDefaults.outlinedCardColors(
                 containerColor = pure_white
             ),
@@ -309,15 +316,16 @@ fun AuthPromptScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .padding(24.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Bienvenido a haptivoice",
+                    text = "Bienvenido a HaptiVoice",
                     style = MaterialTheme.typography.headlineSmall,
-                    textAlign = TextAlign.Center,
-                    color = darker_txt
+                    fontWeight = FontWeight.Bold,
+                    color = primary_btn,
+                    textAlign = TextAlign.Center
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -325,11 +333,11 @@ fun AuthPromptScreen(
                 Text(
                     text = "Inicia sesión o regístrate para continuar.",
                     style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                    color = txt
+                    color = txt,
+                    textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(48.dp))
+                Spacer(modifier = Modifier.height(34.dp))
 
                 Button(
                     onClick = {
@@ -337,16 +345,22 @@ fun AuthPromptScreen(
                         context.startActivity(intent)
                         (context as? MainActivity)?.finish()
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    shape = RoundedCornerShape(50.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = primary_btn,
                         contentColor = pure_white
                     )
                 ) {
-                    Text(text = "Iniciar sesión")
+                    Text(
+                        text = "Iniciar sesión",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedButton(
                     onClick = {
@@ -354,18 +368,19 @@ fun AuthPromptScreen(
                         context.startActivity(intent)
                         (context as? MainActivity)?.finish()
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = pure_white
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    shape = RoundedCornerShape(50.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = pure_white,
+                        contentColor = primary_btn
                     ),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = primary_btn
-                    )
+                    border = BorderStroke(1.dp, primary_btn)
                 ) {
                     Text(
                         text = "Registrarse",
-                        color = primary_btn
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
@@ -381,26 +396,26 @@ fun AuthPromptScreen(
 
                 OutlinedButton(
                     onClick = { onGoogleSignIn(webClientId) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = pure_white
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    shape = RoundedCornerShape(50.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = pure_white,
+                        contentColor = primary_btn
                     ),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = primary_btn
-                    )
+                    border = BorderStroke(1.dp, primary_btn)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AccountCircle,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                         tint = primary_btn
                     )
-                    Spacer(modifier = Modifier.size(4.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
                     Text(
                         text = "Iniciar sesión con Google",
-                        color = primary_btn
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
